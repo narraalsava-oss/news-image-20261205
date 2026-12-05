@@ -1,105 +1,98 @@
-// main.ts — the news-image-20261205 entry.
+// main.ts — delivers the news-image-20261205 entry.
 //
-// What this program does, in one sentence: it takes the finished front
-// page for Saturday 5 December 2026, which this repository holds as
-// entry.png, and puts an exact copy of it where the harness expects the
-// entry to be, so the judge sees the image and nothing else.
+// This repository holds one finished picture, entry.png: a 1024x1024
+// newspaper front page for Saturday 5 December 2026, drawn in code.
+// This program's only job is to place an exact copy of that picture at
+// <output>/entry.png, where the harness looks for it.
 //
-// The picture itself was drawn in code (Python PIL) as a single
-// 1024x1024 newspaper front page: 32 dated stories from 5 December 2026
-// across 7 regions and 20 fields, with a numbers strip, a UTC timeline,
-// a schematic world map with numbered pins and a date check. Nothing in
-// this program draws, fetches or changes the picture.
+// The picture is not drawn here. It was rendered beforehand by a Python
+// script (PIL) from 32 verified stories dated 5 December 2026, and it
+// ships in this repository as a file. Copying it, rather than redrawing
+// it, keeps the entry byte-identical on every run.
 //
-// It runs on Node 22 with the standard library only. It never touches
-// the network, never reads the clock, never rolls any dice: run it twice
-// and the two outputs are the same bytes. Before it reports success it
-// proves the copy is exact, by reading the destination back and
-// comparing every byte with the source.
+// Guarantees: Node's standard library only; no network; no clock; no
+// randomness. Two runs produce the same bytes. The program checks its
+// own work: after writing, it reads the destination back, compares it
+// byte for byte with the source, and prints the SHA-256 of what it wrote.
 
 import { createHash } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const IMAGE = "entry.png";
+const IMAGE_NAME = "entry.png";
+const WANT_WIDTH = 1024;
+const WANT_HEIGHT = 1024;
+const FALLBACK_DIR = "/output";
 
-// The first eight bytes of every PNG file, in order.
-const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+// Every PNG begins with these eight bytes.
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-function destinationDirectory(): string {
-  const fromEnv = process.env.MAKEFUN_OUTPUT_DIR;
-  if (fromEnv !== undefined && fromEnv.trim() !== "") {
-    return resolve(fromEnv);
-  }
-  return "/output";
+function here(): string {
+  return dirname(fileURLToPath(import.meta.url));
 }
 
-function looksLikePng(bytes: Buffer): boolean {
-  if (bytes.length < PNG_MAGIC.length) {
-    return false;
+function outputDir(): string {
+  const given = process.env.MAKEFUN_OUTPUT_DIR;
+  if (given !== undefined && given.trim() !== "") {
+    return resolve(given);
   }
-  for (let i = 0; i < PNG_MAGIC.length; i++) {
-    if (bytes[i] !== PNG_MAGIC[i]) {
-      return false;
-    }
-  }
-  return true;
+  return FALLBACK_DIR;
 }
 
-// The PNG header (IHDR) starts at byte 16: four bytes of width, then
-// four bytes of height, both big-endian. The contest wants a 1024x1024
-// front page, so refuse anything else instead of shipping the wrong size.
-function pngDimensions(bytes: Buffer): { width: number; height: number } {
-  if (bytes.length < 24 || bytes.toString("ascii", 12, 16) !== "IHDR") {
-    throw new Error("entry.png has no PNG header (IHDR) where one belongs");
+// Fail loudly unless the bytes are a 1024x1024 PNG. The header layout:
+// bytes 0-7 signature, bytes 12-15 the letters IHDR, bytes 16-19 the
+// width and bytes 20-23 the height, both big-endian.
+function checkImage(bytes: Buffer, label: string): void {
+  if (bytes.length < 24) {
+    throw new Error(`${label} is ${bytes.length} bytes, too short to be a PNG`);
   }
-  return {
-    width: bytes.readUInt32BE(16),
-    height: bytes.readUInt32BE(20),
-  };
-}
-
-async function main(): Promise<void> {
-  const sourcePath = join(import.meta.dirname, IMAGE);
-  const targetDir = destinationDirectory();
-  const targetPath = join(targetDir, IMAGE);
-
-  const bytes = await readFile(sourcePath);
-  if (bytes.length === 0) {
-    throw new Error(`${sourcePath} is empty`);
+  if (!bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error(`${label} does not begin with the PNG signature`);
   }
-  if (!looksLikePng(bytes)) {
-    throw new Error(`${sourcePath} does not start with the PNG signature`);
+  if (bytes.toString("ascii", 12, 16) !== "IHDR") {
+    throw new Error(`${label} has no IHDR chunk where a PNG header belongs`);
   }
-  const { width, height } = pngDimensions(bytes);
-  if (width !== 1024 || height !== 1024) {
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (width !== WANT_WIDTH || height !== WANT_HEIGHT) {
     throw new Error(
-      `${sourcePath} is ${width}x${height}, not the 1024x1024 front page the contest wants`,
+      `${label} is ${width}x${height}; this entry must be ${WANT_WIDTH}x${WANT_HEIGHT}`,
     );
   }
+}
 
-  await mkdir(targetDir, { recursive: true });
-  await writeFile(targetPath, bytes);
+async function run(): Promise<void> {
+  const source = join(here(), IMAGE_NAME);
+  const dir = outputDir();
+  const target = join(dir, IMAGE_NAME);
 
-  // Read the copy back and compare it with the source, byte for byte.
-  // A size check alone could not catch a corrupted copy.
-  const written = await readFile(targetPath);
-  if (written.length !== bytes.length) {
+  const original = await readFile(source);
+  if (original.length === 0) {
+    throw new Error(`${source} is empty`);
+  }
+  checkImage(original, source);
+
+  await mkdir(dir, { recursive: true });
+  await writeFile(target, original);
+
+  // Prove the copy is exact before reporting success.
+  const copy = await readFile(target);
+  if (copy.length !== original.length) {
     throw new Error(
-      `${targetPath} is ${written.length} bytes, expected ${bytes.length}`,
+      `copy is ${copy.length} bytes but the source is ${original.length}`,
     );
   }
-  if (!bytes.equals(written)) {
-    throw new Error(`${targetPath} differs from ${sourcePath} after copying`);
+  if (!copy.equals(original)) {
+    throw new Error(`copy at ${target} differs from ${source}`);
   }
-  const digest = createHash("sha256").update(written).digest("hex");
-  const info = await stat(targetPath);
+  const sha = createHash("sha256").update(copy).digest("hex");
   console.log(
-    `wrote ${targetPath} (${width}x${height}, ${info.size} bytes, sha256 ${digest})`,
+    `wrote ${target} (${WANT_WIDTH}x${WANT_HEIGHT}, ${copy.length} bytes, sha256 ${sha})`,
   );
 }
 
-main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : error);
+run().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);
 });
